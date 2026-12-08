@@ -169,14 +169,19 @@ class PadDatabase:
         # Also reserve names in record types we don't edit, such as slideshow entries.
         return {int(match[1]) for match in CARD_NAMES.finditer(self.raw)} - {0}
 
-    def with_movies(self, movies: Iterable[tuple[Slot, str, int]]) -> PadDatabase:
+    def with_movies(
+        self, movies: Iterable[tuple[Slot, str, int]], *, replace_slots: Iterable[Slot] = ()
+    ) -> PadDatabase:
+        """Assign movies; only overwrite occupied pads listed in replace_slots."""
         raw = bytearray(self.raw)
+        replacements = set(replace_slots)
         for slot, name, frames in movies:
             start = slot.offset
             end = start + RECORD_SIZE
-            if raw[start:end] != EMPTY_RECORD:
+            if raw[start:end] != EMPTY_RECORD and slot not in replacements:
                 raise FormatError(f"Pad {slot} is already occupied")
             raw[start:end] = PadRecord.new_movie(slot, name, frames).raw
+            replacements.discard(slot)
         return PadDatabase(bytes(raw))
 
 

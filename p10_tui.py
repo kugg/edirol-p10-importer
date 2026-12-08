@@ -34,7 +34,7 @@ def _screen(screen, session: ImportSession, sources: list[Path]) -> tuple[int, P
     clip = 0
     pads_focused = True
     names = _present(session)
-    message = "Choose an empty pad and a clip, then press Enter to stage."
+    message = "Choose a pad and a clip: Enter adds, r replaces."
     last_backup = None
     written = 0
 
@@ -71,7 +71,10 @@ def _screen(screen, session: ImportSession, sources: list[Path]) -> tuple[int, P
             record = session.pads.record(slot)
             item = session.staged.get(slot)
             if item:
-                label = f"{item.name}  [{'convert' if item.avi is None else 'staged'}]"
+                action = "convert" if item.avi is None else "staged"
+                if item.previous_assignment is not None:
+                    action = "replace"
+                label = f"{item.name}  [{action}]"
             elif record.empty:
                 label = "-- empty --"
             elif record.movie:
@@ -92,8 +95,8 @@ def _screen(screen, session: ImportSession, sources: list[Path]) -> tuple[int, P
         else:
             _draw(screen, height - 5, 0, "No videos found. Pass a clip or source directory when launching.", width)
         _draw(screen, height - 4, 0, message, width, curses.A_BOLD)
-        _draw(screen, height - 3, 0, "Tab Focus  Up/Down Move  [ / ] Bank  A–F Jump  Enter Stage", width)
-        _draw(screen, height - 2, 0, "u Undo last  w Convert and save  q Quit", width)
+        _draw(screen, height - 3, 0, "Tab Focus  Up/Down Move  [ / ] Bank  A–F Jump", width)
+        _draw(screen, height - 2, 0, "Enter Add  r Replace  u Undo last  w Save  q Quit", width)
 
         key = screen.getch()
         if key == ord("q"):
@@ -112,20 +115,21 @@ def _screen(screen, session: ImportSession, sources: list[Path]) -> tuple[int, P
             bank = (bank + (-1 if key == ord("[") else 1)) % BANK_COUNT
         elif ord("A") <= key <= ord("F"):
             bank = LETTERS.index(chr(key)) * BANKS_PER_LETTER
-        elif key in (curses.KEY_ENTER, 10, 13, ord("a")):
+        elif key in (curses.KEY_ENTER, 10, 13, ord("a"), ord("r")):
             if not sources:
                 message = "No video selected."
                 continue
             slot = Slot(bank * PADS_PER_BANK + pad)
             try:
-                item = session.stage(sources[clip], slot)
+                item = session.stage(sources[clip], slot, replace=key == ord("r"))
             except (FormatError, OSError) as exc:
                 message = str(exc)
                 continue
             message = f"Staged {slot} -> {item.name} ({item.describe(session.video_format)})."
-            following = session.next_empty(slot.index + 1) or session.next_empty()
-            if following is not None:
-                bank, pad = divmod(following.index, PADS_PER_BANK)
+            if item.previous_assignment is None:
+                following = session.next_empty(slot.index + 1) or session.next_empty()
+                if following is not None:
+                    bank, pad = divmod(following.index, PADS_PER_BANK)
             clip = min(clip + 1, len(sources) - 1)
         elif key == ord("u"):
             if session.staged:

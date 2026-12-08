@@ -1,6 +1,6 @@
 """Import/conversion tests with temporary cards and generated media."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from fractions import Fraction
 from io import StringIO
 from pathlib import Path
@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from p10_import import Card, ImportSession, collect_sources, initialize, main
-from p10parse import FormatError, Slot, read_avi
+from p10parse import PAD_NAME, SYS_NAME, FormatError, PadDatabase, Slot, read_avi
 
 FFMPEG = shutil.which("ffmpeg")
 
@@ -94,6 +94,40 @@ class ConversionTests(unittest.TestCase):
             session.stage(source, Slot(0))
         self.assertEqual(session.staged, {})
 
+    def test_batch_replace_preview_uses_consecutive_pads_across_a_bank_boundary(self):
+        first, second = Slot.parse("A1:12"), Slot.parse("A2:01")
+        previous = PadDatabase.blank().with_movies([
+            (first, "P10_0001.AVI", 25), (second, "P10_0002.AVI", 25),
+        ])
+        self.card.pad_path.write_bytes(previous.raw)
+        one, two = self.root / "first.mp4", self.root / "second.mp4"
+        one.touch()
+        two.touch()
+
+        with redirect_stdout(StringIO()) as output:
+            result = main(["import", str(self.card.root), str(one), str(two),
+                           "--at", "A1:12", "--replace", "--dry-run"])
+        self.assertEqual(result, 0)
+        self.assertIn("A1:12  first.mp4 -> P10_0003.AVI  (replaces P10_0001.AVI;", output.getvalue())
+        self.assertIn("A2:01  second.mp4 -> P10_0004.AVI  (replaces P10_0002.AVI;", output.getvalue())
+        self.assertEqual(self.card.pad_path.read_bytes(), previous.raw)
+
+    def test_batch_replace_requires_a_start_and_cannot_wrap(self):
+        one, two = self.root / "first.mp4", self.root / "second.mp4"
+        one.touch()
+        two.touch()
+        args = ["import", str(self.card.root), str(one), str(two), "--replace"]
+        with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as exc:
+            main(args)
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--replace requires --at", errors.getvalue())
+        with redirect_stderr(StringIO()) as errors:
+            result = main(args + ["--at", "F12:12"])
+        self.assertEqual(result, 1)
+        self.assertIn("extends past the last pad", errors.getvalue())
+        self.assertEqual(self.card.read_pads().raw, PadDatabase.blank().raw)
+        self.assertFalse((self.card.root / ".p10-backups").exists())
+
     @unittest.skipUnless(FFMPEG, "FFmpeg not installed")
     def test_pal_from_mp4_and_ntsc_from_existing_avi(self):
         source = self.make_mp4()
@@ -115,6 +149,37 @@ class ConversionTests(unittest.TestCase):
         self.assertEqual(read_avi(self.card.media / "P10_0002.AVI").fps, Fraction(30000, 1001))
         self.assertEqual(pal_path.read_bytes(), original_pal)
         self.assertEqual(source.read_bytes(), original)
+
+    @unittest.skipUnless(FFMPEG, "FFmpeg not installed")
+    def test_replacement_backs_up_assignment_and_keeps_shared_media(self):
+        first, neighbor = Slot(0), Slot(1)
+        source = self.make_mp4()
+        session = ImportSession(self.card)
+        session.stage(source, first)
+        session.commit()
+        old_movie = self.card.media / "P10_0001.AVI"
+        old_media = old_movie.read_bytes()
+        # Two pads can share an AVI. Replacing one must preserve the shared file.
+        session.stage(old_movie, neighbor)
+        session.commit()
+        old_pads = self.card.read_pads()
+        old_settings = self.card.system_path.read_bytes()
+
+        session = ImportSession(self.card, video_format="ntsc")
+        with self.assertRaisesRegex(FormatError, "already occupied"):
+            session.stage(source, first)
+        replacement = session.stage(source, first, replace=True)
+        self.assertEqual(replacement.previous_assignment, old_movie.name)
+        self.assertEqual(self.card.read_pads().raw, old_pads.raw)
+        backup = session.commit()
+
+        pads = self.card.read_pads()
+        self.assertEqual((pads.record(first).movie, pads.record(first).end_frame), ("P10_0002.AVI", 30))
+        self.assertEqual(pads.raw[neighbor.offset:], old_pads.raw[neighbor.offset:])
+        self.assertEqual(old_movie.read_bytes(), old_media)
+        self.assertEqual((backup / PAD_NAME).read_bytes(), old_pads.raw)
+        self.assertEqual((backup / SYS_NAME).read_bytes(), old_settings)
+        self.assertEqual(self.card.system_path.read_bytes(), old_settings)
 
     @unittest.skipUnless(FFMPEG, "FFmpeg not installed")
     def test_converts_valid_avi_with_an_incompatible_codec(self):

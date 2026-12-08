@@ -21,9 +21,12 @@ The target can also be the card's `DCIM/000EDROL` directory or a flat copy conta
 - **Tab** switches between pads and clips; **↑/↓** selects a row.
 - **[ / ]** changes bank; **A–F** jumps to that letter's first bank.
 - **Enter** stages the selected clip on the selected empty pad and advances to the next empty one. **u** undoes the last staged import.
-- **w** converts clips marked `[convert]` and saves the staged imports; **q** quits, discarding anything still staged.
+- **r** stages a replacement on the selected occupied pad. The pad is marked `[replace]` until you save.
+- **w** converts clips as needed and saves the staged imports; **q** quits, discarding anything still staged.
 
-The importer gives new clips names such as `P10_0182.AVI` and leaves occupied pads alone. A clip already in the card's media directory under a valid uppercase `P10_####.AVI` name can be assigned in place. Before every save, the importer backs up the old database files in `.p10-backups/` at the target root. To undo a save, restore that backup's `P10_PAD.SYS` to the media directory. Newly copied AVIs will still be on the card, unassigned.
+The importer gives new clips names such as `P10_0182.AVI`. A clip already in the card's media directory under a valid uppercase `P10_####.AVI` name can be assigned in place. A replacement gets a fresh movie record with the default playback settings. The previous media file stays on the card.
+
+Before every save, the importer backs up the old database files in `.p10-backups/` at the target root. To undo a save, restore that backup's `P10_PAD.SYS` to the media directory. Newly copied AVIs will still be on the card, unassigned.
 
 On the P-10, hold **BANK A** and tap **pad 1** to select bank A1, then release **BANK A** and tap the pad you assigned.
 
@@ -31,7 +34,7 @@ On the P-10, hold **BANK A** and tap **pad 1** to select bank A1, then release *
 
 The built-in preset makes 640×480, 4:3 Motion JPEG AVI (`MJPG`, full-range 4:2:2) with 44.1 kHz, 16-bit stereo PCM when the source has audio. It takes the first video and first audio stream. Conversion defaults to PAL (25 fps). Append `--video-format ntsc` for 29.97 fps. That option sets the rate for conversions; use `--force-convert` if you also want to re-encode AVIs that already pass the header check. AVIs with malformed headers are rejected before staging.
 
-Still-image conversion, the original converter's quality presets and optional deinterlacing, and editing or replacing occupied pads aren't implemented.
+Still-image conversion, the original converter's quality presets and optional deinterlacing, and editing individual pad playback settings aren't implemented.
 
 ### Inspect or import from the command line
 
@@ -42,9 +45,12 @@ python3 p10_import.py inspect "/Volumes/P10" --json
 
 # Preview one assignment. Omit --dry-run to convert and write it.
 python3 p10_import.py import "/Volumes/P10" "/path/to/clip.mp4" --at A1:10 --dry-run
+
+# Preview replacing A1:10 with a different clip.
+python3 p10_import.py import "/Volumes/P10" "/path/to/new-clip.mp4" --at A1:10 --replace --dry-run
 ```
 
-`--at A1:10` selects pad 10 on bank A1, which must be empty. Additional clips go to the following empty pads in bank order. Without `--at`, the first clip goes to the first empty pad. A dry run only plans the import: it doesn't run FFmpeg or write to the card. `inspect --all` includes empty pads in its output.
+`--at A1:10` selects pad 10 on bank A1. Normally it must be empty, and additional clips go to the next empty pads. Without `--at`, the first clip goes to the first empty pad. `--replace` requires `--at` and assigns all supplied clips to consecutive pads in bank order, including occupied pads. The range cannot wrap past F12:12. A dry run shows which assignments would be replaced without running FFmpeg or writing to the card. `inspect --all` includes empty pads in its output.
 
 ## Rebuild on a scratch copy
 
@@ -78,7 +84,7 @@ Movie fields used by the importer (integers are little-endian):
 | `0x3c` | 4 | Observed movie default `0x0400` |
 | `0x40` | 4 | Observed movie default `1` |
 
-The writer preserves every byte of untouched records, including unrecognized pad types. It only creates movie assignments; existing still-image or slideshow records are kept opaque. Media header checks accept 640×480 MJPG at 25 or 29.97 fps.
+The writer preserves every byte of untouched records, including still-image, slideshow, and unrecognized pad types. It only creates movie assignments. Media header checks accept 640×480 MJPG at 25 or 29.97 fps.
 
 ### `P10_SYS.SYS`
 
@@ -86,4 +92,4 @@ This is the sampler's settings backup. The observed layout is **146 bytes** and 
 
 ## Tests
 
-`python3 -m unittest -v test_p10_convert` checks dry runs, PAL and NTSC conversions, and rollback on a failed conversion using temporary card directories and generated clips.
+`python3 -m unittest -v test_p10_convert` checks dry runs, PAL and NTSC conversions, pad replacement, and rollback on a failed conversion using temporary card directories and generated clips.

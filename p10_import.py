@@ -183,12 +183,17 @@ class ImportItem:
     avi: AviInfo | None
     copy: bool
     stamp: tuple[int, int, int, int]
+    previous_assignment: str | None = None
 
     def describe(self, video_format: str) -> str:
         if self.avi is None:
-            return f"convert to {video_format.upper()} on save"
-        action = "copy" if self.copy else "link existing"
-        return f"{self.avi.frames} frames at {float(self.avi.fps):g} fps; {action}"
+            detail = f"convert to {video_format.upper()} on save"
+        else:
+            action = "copy" if self.copy else "link existing"
+            detail = f"{self.avi.frames} frames at {float(self.avi.fps):g} fps; {action}"
+        if self.previous_assignment is not None:
+            return f"replaces {self.previous_assignment}; {detail}"
+        return detail
 
 
 class ImportSession:
@@ -207,9 +212,12 @@ class ImportSession:
                 return slot
         return None
 
-    def stage(self, source: Path, slot: Slot) -> ImportItem:
-        if slot in self.staged or not self.pads.record(slot).empty:
-            raise FormatError(f"Pad {slot} is already occupied; select an empty pad")
+    def stage(self, source: Path, slot: Slot, *, replace: bool = False) -> ImportItem:
+        if slot in self.staged:
+            raise FormatError(f"Pad {slot} already has a staged import; undo it first")
+        old = self.pads.record(slot)
+        if not old.empty and not replace:
+            raise FormatError(f"Pad {slot} is already occupied; select an empty pad or request replacement")
         source = _local_path(source)
         stamp = _stamp(source)
         avi = None
@@ -242,7 +250,8 @@ class ImportSession:
                 raise FormatError("No available P10_0001–P10_9999 filenames")
             name = f"P10_{number:04d}.AVI"
 
-        item = ImportItem(slot, source, name, avi, not in_place, stamp)
+        previous = None if old.empty else (old.movie or f"pad type {old.kind}")
+        item = ImportItem(slot, source, name, avi, not in_place, stamp, previous)
         self.staged[slot] = item
         return item
 
@@ -292,7 +301,8 @@ class ImportSession:
                         raise FormatError(f"Source changed during import: {item.source}")
                     movies.append((item.slot, item.name, info.frames))
 
-            updated = self.pads.with_movies(movies)
+            replacements = {item.slot for item in items if item.previous_assignment is not None}
+            updated = self.pads.with_movies(movies, replace_slots=replacements)
             self._check_pads()
             backup = _backup(self.card, self.pads)
             self._check_pads()
@@ -387,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     batch.add_argument("target", type=Path, help="card root, active media directory, or flat copy")
     batch.add_argument("sources", type=Path, nargs="+", help="video files or directories of videos")
     batch.add_argument("--at", type=_slot_argument, help="first pad, e.g. A1:10; others use the next empty pads")
+    batch.add_argument("--replace", action="store_true", help="write consecutive pads from --at, even if occupied")
     batch.add_argument("--dry-run", action="store_true", help="show planned assignments without writing")
 
     tui = commands.add_parser("tui", help="interactively convert and assign videos to pads")
@@ -398,6 +409,8 @@ def main(argv: list[str] | None = None) -> int:
         mode.add_argument("--force-convert", action="store_true", help="also re-encode AVIs that pass the P-10 header check")
 
     args = cli.parse_args(argv)
+    if args.command == "import" and args.replace and args.at is None:
+        batch.error("--replace requires --at to select the first pad")
     try:
         card = Card.locate(args.target, for_init=args.command == "init")
         if args.command == "inspect":
@@ -417,13 +430,19 @@ def main(argv: list[str] | None = None) -> int:
             if not sources:
                 raise FormatError("No video files found")
             slot = args.at if args.at is not None else session.next_empty()
+            if args.replace and slot is not None and slot.index + len(sources) > PAD_COUNT:
+                raise FormatError("Replacement range extends past the last pad (F12:12)")
             _print_line(f"Destination: {card.media}")
             for source in sources:
                 if slot is None:
                     raise FormatError("No empty pads left after the starting position")
-                item = session.stage(source, slot)
+                item = session.stage(source, slot, replace=args.replace)
                 _print_line(f"  {slot}  {source.name} -> {item.name}  ({item.describe(session.video_format)})")
-                slot = session.next_empty(slot.index + 1)
+                following = slot.index + 1
+                if args.replace:
+                    slot = Slot(following) if following < PAD_COUNT else None
+                else:
+                    slot = session.next_empty(following)
             if args.dry_run:
                 print("Dry run; no conversions run or files written.")
             else:
